@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -12,11 +13,17 @@ from app.infrastructure.db.session import engine
 from app.infrastructure.discovery.eureka_client import EurekaClient
 
 settings = get_settings()
+eureka_host_name = (
+    os.getenv("EUREKA_INSTANCE_HOSTNAME")
+    or os.getenv("INSTANCE_HOST")
+    or os.getenv("RENDER_EXTERNAL_HOSTNAME")
+)
 eureka_client = EurekaClient(
     enabled=settings.eureka_enabled,
     eureka_url=settings.eureka_server_url,
     app_name=settings.service_name,
     port=settings.service_port,
+    host_name=eureka_host_name,
 )
 
 
