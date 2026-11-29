@@ -77,9 +77,9 @@ def get_settings() -> Settings:
     )
     if remote_props:
         mapped: dict[str, Any] = {}
-        if "server.port" in remote_props:
+        if "server.port" in remote_props and "SERVICE_PORT" not in os.environ:
             mapped["service_port"] = int(remote_props["server.port"])
-        if "spring.datasource.url" in remote_props:
+        if "spring.datasource.url" in remote_props and "DATABASE_URL" not in os.environ:
             raw_url = str(remote_props["spring.datasource.url"])
             # Convertit jdbc:postgresql://... en postgresql://... si présent
             if raw_url.startswith("jdbc:"):
@@ -90,9 +90,9 @@ def get_settings() -> Settings:
                 scheme, rest = raw_url.split("://", 1)
                 raw_url = f"{scheme}://{user}:{password}@{rest}"
             mapped["database_url"] = raw_url
-        if "spring.kafka.bootstrap-servers" in remote_props:
+        if "spring.kafka.bootstrap-servers" in remote_props and "KAFKA_BOOTSTRAP_SERVERS" not in os.environ:
             mapped["kafka_bootstrap_servers"] = str(remote_props["spring.kafka.bootstrap-servers"])
-        if "eureka.client.service-url.defaultZone" in remote_props:
+        if "eureka.client.service-url.defaultZone" in remote_props and "EUREKA_SERVER_URL" not in os.environ:
             mapped["eureka_server_url"] = str(remote_props["eureka.client.service-url.defaultZone"])
 
         settings = settings.model_copy(update=mapped)
