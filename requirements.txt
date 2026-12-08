@@ -17,3 +17,5 @@ pytest
 pytest-asyncio
 email-validator
 psycopg[binary]
+python-multipart>=0.0.9
+python-multipart

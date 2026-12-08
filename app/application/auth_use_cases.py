@@ -25,7 +25,7 @@ from app.domain.interfaces import (
     UserRepository,
     WebAuthnCredentialRepository,
 )
-from app.domain.strategies.face_strategy import FaceBiometricEngine, FaceProcessingError
+from app.domain.strategies.face_strategy import FaceBiometricEngine
 from app.domain.strategies.password_strategy import PasswordAuthStrategy
 from app.domain.strategies.webauthn_strategy import WebAuthnProvider
 
@@ -42,9 +42,6 @@ class BadRequestError(Exception):
     pass
 
 
-# AuthUseCases est recréé à chaque requête FastAPI dans la configuration actuelle.
-# Ce cache de processus permet de retrouver le challenge entre /options et /verify.
-# Pour plusieurs workers/serveurs, remplacer impérativement par Redis ou un stockage partagé.
 _WEBAUTHN_CHALLENGES: dict[str, tuple[bytes, float]] = {}
 _WEBAUTHN_CHALLENGES_LOCK = threading.Lock()
 _WEBAUTHN_CHALLENGE_TTL = 300
@@ -124,31 +121,53 @@ class AuthUseCases:
             expires_in=self.settings.access_token_expire_minutes * 60,
         )
 
-    def register(self, email: str, password: str, role: RoleEnum,
-                 first_name: str, last_name: str) -> UserResponse:
+    def register(
+        self,
+        email: str,
+        password: str,
+        role: RoleEnum,
+        first_name: str,
+        last_name: str,
+        matricule: str | None = None,
+        must_change_password: bool = True,
+    ) -> UserResponse:
         normalized_email = email.strip().lower()
         if self.user_repo.get_by_email(normalized_email):
             raise ConflictError("Un compte existe déjà avec cette adresse e-mail.")
         user = self.user_repo.create(
+            matricule=matricule,
             email=normalized_email,
             password_hash=hash_password(password),
             role=role,
             first_name=first_name,
             last_name=last_name,
+            must_change_password=must_change_password,
         )
         event = build_user_registered_event(
-            user_id=user.id, email=user.email, role=user.role.value,
-            first_name=user.first_name, last_name=user.last_name,
+            user_id=user.id,
+            email=user.email,
+            role=user.role.value,
+            first_name=user.first_name,
+            last_name=user.last_name,
         )
         self.event_publisher.publish_user_registered(event)
         return UserResponse(
-            id=user.id, email=user.email, role=user.role,
-            first_name=user.first_name, last_name=user.last_name,
+            id=user.id,
+            matricule=user.matricule,
+            email=user.email,
+            role=user.role,
+            first_name=user.first_name,
+            last_name=user.last_name,
+            must_change_password=user.must_change_password,
             created_at=user.created_at,
         )
 
     def login_password(self, email: str, password: str) -> TokenPairResponse:
-        result = self.password_strategy.authenticate(email=email, password=password)
+        lookup = getattr(self.user_repo, "get_by_identifier", None)
+        user = lookup(email) if callable(lookup) else self.user_repo.get_by_email(email)
+        if not user:
+            raise UnauthorizedError("Identifiants invalides.")
+        result = self.password_strategy.authenticate(email=user.email, password=password)
         if not result:
             raise UnauthorizedError("Identifiants invalides.")
         return self._issue_tokens(result.user.id, result.user.role)
@@ -180,8 +199,13 @@ class AuthUseCases:
         if not user:
             raise UnauthorizedError("Utilisateur introuvable.")
         return UserResponse(
-            id=user.id, email=user.email, role=user.role,
-            first_name=user.first_name, last_name=user.last_name,
+            id=user.id,
+            matricule=user.matricule,
+            email=user.email,
+            role=user.role,
+            first_name=user.first_name,
+            last_name=user.last_name,
+            must_change_password=user.must_change_password,
             created_at=user.created_at,
         )
 
@@ -195,9 +219,13 @@ class AuthUseCases:
             raise BadRequestError("Utilisateur introuvable.")
         self.event_publisher.publish_user_deleted(build_user_deleted_event(user_id))
 
-    def enroll_face(self, user_id: UUID, image_base64: str,
-                    frame_2_base64: str | None = None,
-                    consent_given: bool = True) -> dict:
+    def enroll_face(
+        self,
+        user_id: UUID,
+        image_base64: str,
+        frame_2_base64: str | None = None,
+        consent_given: bool = True,
+    ) -> dict:
         if not consent_given:
             raise BadRequestError("Le consentement explicite est requis pour l'enrôlement facial.")
         user = self.user_repo.get_by_id(user_id)
@@ -209,9 +237,14 @@ class AuthUseCases:
         self.face_repo.save_template(user_id=user.id, encrypted_embedding=encrypted)
         return {"status": "ENROLLED", "userId": str(user.id)}
 
-    def login_face(self, email: str, image_base64: str,
-                   frame_2_base64: str | None = None) -> TokenPairResponse:
-        user = self.user_repo.get_by_email(email.strip().lower())
+    def login_face(
+        self,
+        email: str,
+        image_base64: str,
+        frame_2_base64: str | None = None,
+    ) -> TokenPairResponse:
+        lookup = getattr(self.user_repo, "get_by_identifier", None)
+        user = lookup(email) if callable(lookup) else self.user_repo.get_by_email(email.strip().lower())
         if not user:
             raise UnauthorizedError("Échec de l'authentification faciale.")
         templates = self.face_repo.get_templates_by_user(user.id)
@@ -278,8 +311,11 @@ class AuthUseCases:
         _store_challenge(f"login:{scope}", challenge)
         return {"challengeKey": scope, "optionsJson": options_json, "email": normalized_email}
 
-    def webauthn_login_verify(self, credential: dict,
-                              email: str | None = None) -> TokenPairResponse:
+    def webauthn_login_verify(
+        self,
+        credential: dict,
+        email: str | None = None,
+    ) -> TokenPairResponse:
         credential_id = credential.get("rawId") or credential.get("id")
         if not credential_id:
             raise UnauthorizedError("Identifiant WebAuthn manquant.")

@@ -14,6 +14,8 @@ class UserEntity:
     first_name: str
     last_name: str
     created_at: datetime
+    matricule: str | None = None
+    must_change_password: bool = True
 
 
 @dataclass

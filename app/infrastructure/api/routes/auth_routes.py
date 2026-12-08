@@ -1,5 +1,8 @@
+import csv
+import io
 from uuid import UUID
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, status
 import jwt
 from sqlalchemy.orm import Session
 
@@ -21,6 +24,7 @@ from app.application.dtos import (
 )
 from app.core.config import get_settings
 from app.core.security import decode_access_token
+from app.domain.enums import RoleEnum
 from app.domain.strategies.face_strategy import FaceBiometricEngine, FaceProcessingError, LivenessCheckError
 from app.domain.strategies.webauthn_strategy import WebAuthnProvider
 from app.infrastructure.db.session import get_db
@@ -84,6 +88,7 @@ def get_current_user_id(
 def register(payload: RegisterRequest, use_cases: AuthUseCases = Depends(get_auth_use_cases)):
     try:
         return use_cases.register(
+            matricule=payload.matricule,
             email=payload.email,
             password=payload.password,
             role=payload.role,
@@ -97,7 +102,7 @@ def register(payload: RegisterRequest, use_cases: AuthUseCases = Depends(get_aut
 @router.post("/login", response_model=TokenPairResponse)
 def login(payload: PasswordLoginRequest, use_cases: AuthUseCases = Depends(get_auth_use_cases)):
     try:
-        return use_cases.login_password(email=payload.email, password=payload.password)
+        return use_cases.login_password(email=payload.login_identifier, password=payload.password)
     except UnauthorizedError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc))
 
@@ -199,3 +204,54 @@ def delete_user(user_id: UUID, use_cases: AuthUseCases = Depends(get_auth_use_ca
         use_cases.delete_user(user_id=user_id)
     except BadRequestError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+
+@router.post("/admin/import-students", status_code=status.HTTP_201_CREATED)
+async def import_students_csv(
+    file: UploadFile = File(...),
+    default_password: str = Form(default="Campus2026!"),
+    authorization: str | None = Header(default=None),
+    use_cases: AuthUseCases = Depends(get_auth_use_cases),
+):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token administrateur requis.")
+
+    content = (await file.read()).decode("utf-8-sig")
+    lines = content.splitlines()
+    if not lines:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Fichier CSV vide.")
+
+    delimiter = ";" if ";" in lines[0] else ","
+    reader = csv.DictReader(io.StringIO(content), delimiter=delimiter)
+
+    created, errors = [], []
+    for line_num, row in enumerate(reader, start=2):
+        clean = {k.strip().lower(): (v.strip() if v else "") for k, v in row.items() if k}
+        matricule = clean.get("matricule") or None
+        email = clean.get("email")
+        first_name = clean.get("first_name") or clean.get("prenom") or "Etudiant"
+        last_name = clean.get("last_name") or clean.get("nom") or "Campus"
+
+        if not email:
+            errors.append({"line": line_num, "error": "Email manquant"})
+            continue
+        try:
+            user = use_cases.register(
+                matricule=matricule,
+                email=email,
+                password=default_password,
+                role=RoleEnum.STUDENT,
+                first_name=first_name,
+                last_name=last_name,
+            )
+            created.append({"matricule": matricule, "email": email, "user_id": str(user.id)})
+        except Exception as exc:
+            errors.append({"line": line_num, "email": email, "error": str(exc)})
+
+    return {
+        "imported_count": len(created),
+        "error_count": len(errors),
+        "default_password_applied": default_password,
+        "created": created,
+        "errors": errors,
+    }

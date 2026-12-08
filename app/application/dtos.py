@@ -7,6 +7,7 @@ from app.domain.enums import RoleEnum
 
 
 class RegisterRequest(BaseModel):
+    matricule: str | None = Field(default=None, max_length=50)
     email: EmailStr
     password: str = Field(min_length=8)
     role: RoleEnum = RoleEnum.STUDENT
@@ -15,8 +16,14 @@ class RegisterRequest(BaseModel):
 
 
 class PasswordLoginRequest(BaseModel):
-    email: EmailStr
+    identifier: str | None = None
+    email: EmailStr | None = None
     password: str
+
+    @property
+    def login_identifier(self) -> str:
+        value = self.identifier or (str(self.email) if self.email else "")
+        return value.strip()
 
 
 class RefreshTokenRequest(BaseModel):
@@ -49,8 +56,10 @@ class TokenPairResponse(BaseModel):
 
 class UserResponse(BaseModel):
     id: UUID
+    matricule: str | None = None
     email: str
     role: RoleEnum
     first_name: str
     last_name: str
+    must_change_password: bool = True
     created_at: datetime
